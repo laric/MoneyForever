@@ -247,6 +247,20 @@ local function formatMoneyWithIcons(value)
     return sign .. table.concat(parts, " ")
 end
 
+-- Signed, colored money change: green for a gain, red for a loss.
+local function formatChange(value)
+    if value > 0 then
+        return "|cff40ff40+" .. formatMoney(value) .. "|r"
+    elseif value < 0 then
+        return "|cffff4d4d" .. formatMoney(value) .. "|r"
+    end
+    return formatMoney(0)
+end
+
+local function formatTrend(week, month)
+    return string.format("(7d %s, 30d %s)", formatChange(week), formatChange(month))
+end
+
 -- Rolling windows used for trends, in days, counting today.
 local WEEK_DAYS = 7
 local MONTH_DAYS = 30
@@ -408,6 +422,29 @@ local function getEntriesTotal(entries)
     return total
 end
 
+local function getEntriesTrend(entries)
+    local week, month = 0, 0
+    for _, entry in ipairs(entries or {}) do
+        week = week + entry.week
+        month = month + entry.month
+    end
+    return formatTrend(week, month)
+end
+
+-- Menu row texts, shared by the menu and the width measurement.
+local function getEntryText(entry)
+    return string.format("%s: %s %s", entry.name, formatMoney(entry.gold), formatTrend(entry.week, entry.month))
+end
+
+local function getGroupTotalText(entries)
+    local label = usesRulesets and "Ruleset total" or "Server total"
+    return string.format("%s: %s %s", label, formatMoney(getEntriesTotal(entries)), getEntriesTrend(entries))
+end
+
+local function getGrandTotalText(entries)
+    return string.format("Grand total: %s %s", formatMoney(getEntriesTotal(entries)), getEntriesTrend(entries))
+end
+
 local function removeCharacterRecord(realm, name)
     if type(realm) ~= "string" or realm == "" or type(name) ~= "string" or name == "" then
         return false, "Invalid character reference."
@@ -501,17 +538,15 @@ local function getLevelTwoMenuMinWidth(grouped, menuList)
         widestText = math.max(widestText, measure:GetStringWidth() or 0)
 
         for _, entry in ipairs(realmEntries) do
-            local rowText = string.format("%s: %s", entry.name, formatMoney(entry.gold))
-            measure:SetText(rowText)
+            measure:SetText(getEntryText(entry))
             widestText = math.max(widestText, measure:GetStringWidth() or 0)
         end
 
-        local realmTotalText = string.format((usesRulesets and "Ruleset total: %s" or "Server total: %s"), formatMoney(getEntriesTotal(realmEntries)))
-        measure:SetText(realmTotalText)
+        measure:SetText(getGroupTotalText(realmEntries))
         widestText = math.max(widestText, measure:GetStringWidth() or 0)
     end
 
-    measure:SetText("Grand total: " .. formatMoney(getFactionTotal(menuList)))
+    measure:SetText(getGrandTotalText(getFactionRecords(menuList)))
     widestText = math.max(widestText, measure:GetStringWidth() or 0)
 
     return math.ceil(widestText) + 25
@@ -572,6 +607,16 @@ function MoneyForever.GetTodayText()
     return formatMoney(record.todayNet)
 end
 
+function MoneyForever.GetWeekText()
+    refreshCurrentRecord()
+    return formatChange(getRecordChange(getCurrentRecord(), WEEK_DAYS))
+end
+
+function MoneyForever.GetMonthText()
+    refreshCurrentRecord()
+    return formatChange(getRecordChange(getCurrentRecord(), MONTH_DAYS))
+end
+
 function MoneyForever.GetTooltipText()
     refreshCurrentRecord()
 
@@ -580,6 +625,8 @@ function MoneyForever.GetTooltipText()
         "Current: " .. MoneyForever.GetCurrentGoldText(),
         "Session: " .. MoneyForever.GetSessionText(),
         "Today: " .. MoneyForever.GetTodayText(),
+        "7 days: " .. MoneyForever.GetWeekText(),
+        "30 days: " .. MoneyForever.GetMonthText(),
         "",
     }
 
@@ -590,12 +637,20 @@ function MoneyForever.GetTooltipText()
 
         local records, currentRealm, currentName = getFactionRecords(factionValue)
         local names = {}
+        local grouped = {}
+        local groupNames = {}
 
         for _, entry in ipairs(records) do
+            if not grouped[entry.realm] then
+                grouped[entry.realm] = {}
+                table.insert(groupNames, entry.realm)
+            end
+            table.insert(grouped[entry.realm], entry)
+
             if not (entry.realm == currentRealm and entry.name == currentName) then
                 local label = usesRulesets and string.format("%s (%s)", entry.name, entry.realm)
                     or string.format("%s-%s", entry.name, (string.gsub(entry.realm, "%s+", "")))
-                table.insert(names, string.format("%s: %s", label, formatMoney(entry.gold)))
+                table.insert(names, string.format("%s: %s %s", label, formatMoney(entry.gold), formatTrend(entry.week, entry.month)))
             end
         end
 
@@ -603,7 +658,12 @@ function MoneyForever.GetTooltipText()
         for _, line in ipairs(names) do
             table.insert(lines, line)
         end
-        table.insert(lines, factionName .. " total: " .. formatMoney(getFactionTotal(factionValue)))
+        table.sort(groupNames)
+        for _, group in ipairs(groupNames) do
+            local entries = grouped[group]
+            table.insert(lines, string.format("%s %s total: %s %s", factionName, group, formatMoney(getEntriesTotal(entries)), getEntriesTrend(entries)))
+        end
+        table.insert(lines, string.format("%s total: %s %s", factionName, formatMoney(getEntriesTotal(records)), getEntriesTrend(records)))
         table.insert(lines, "")
     end
 
@@ -664,12 +724,27 @@ local function buildDropdownMenu(menuFrame, level, menuList)
         LibDD:UIDropDownMenu_AddButton(info, level)
 
         info = LibDD:UIDropDownMenu_CreateInfo()
+        info.text = "Faction trend: " .. getEntriesTrend(getFactionRecords(getCurrentFaction()))
+        info.notCheckable = true
+        LibDD:UIDropDownMenu_AddButton(info, level)
+
+        info = LibDD:UIDropDownMenu_CreateInfo()
         info.text = "Session: " .. MoneyForever.GetSessionText()
         info.notCheckable = true
         LibDD:UIDropDownMenu_AddButton(info, level)
 
         info = LibDD:UIDropDownMenu_CreateInfo()
         info.text = "Today: " .. MoneyForever.GetTodayText()
+        info.notCheckable = true
+        LibDD:UIDropDownMenu_AddButton(info, level)
+
+        info = LibDD:UIDropDownMenu_CreateInfo()
+        info.text = "7 days: " .. MoneyForever.GetWeekText()
+        info.notCheckable = true
+        LibDD:UIDropDownMenu_AddButton(info, level)
+
+        info = LibDD:UIDropDownMenu_CreateInfo()
+        info.text = "30 days: " .. MoneyForever.GetMonthText()
         info.notCheckable = true
         LibDD:UIDropDownMenu_AddButton(info, level)
 
@@ -728,7 +803,7 @@ local function buildDropdownMenu(menuFrame, level, menuList)
 
             for _, entry in ipairs(realmEntries) do
                 info = LibDD:UIDropDownMenu_CreateInfo()
-                info.text = string.format("%s: %s", entry.name, formatMoney(entry.gold))
+                info.text = getEntryText(entry)
                 info.minWidth = levelTwoMinWidth
                 info.notCheckable = true
                 LibDD:UIDropDownMenu_AddButton(info, level)
@@ -737,7 +812,7 @@ local function buildDropdownMenu(menuFrame, level, menuList)
             end
 
             info = LibDD:UIDropDownMenu_CreateInfo()
-            info.text = string.format((usesRulesets and "Ruleset total: %s" or "Server total: %s"), formatMoney(getEntriesTotal(realmEntries)))
+            info.text = getGroupTotalText(realmEntries)
             info.isTitle = true
             info.minWidth = levelTwoMinWidth
             info.notCheckable = true
@@ -747,7 +822,7 @@ local function buildDropdownMenu(menuFrame, level, menuList)
         end
 
         info = LibDD:UIDropDownMenu_CreateInfo()
-        info.text = "Grand total: " .. formatMoney(getFactionTotal(menuList))
+        info.text = getGrandTotalText(records)
         info.isTitle = true
         info.minWidth = levelTwoMinWidth
         info.notCheckable = true
