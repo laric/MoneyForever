@@ -247,6 +247,61 @@ local function formatMoneyWithIcons(value)
     return sign .. table.concat(parts, " ")
 end
 
+-- Rolling windows used for trends, in days, counting today.
+local WEEK_DAYS = 7
+local MONTH_DAYS = 30
+
+-- Date key of the first day in a window. Noon keeps DST shifts from skipping a day.
+local function windowStartKey(days)
+    local day = date("*t", time())
+    day.day = day.day - (days - 1)
+    day.hour = 12
+    day.isdst = nil
+    return date("%Y-%m-%d", time(day))
+end
+
+-- history maps a date to the gold held when that day was first seen. Only the
+-- longest window is kept, so SavedVariables stays small.
+local function recordHistory(record, dateKey)
+    if type(record.history) ~= "table" then
+        record.history = {}
+    end
+
+    if record.history[dateKey] ~= nil then
+        return
+    end
+    record.history[dateKey] = record.todayStart
+
+    local oldest = windowStartKey(MONTH_DAYS)
+    for day in pairs(record.history) do
+        if day < oldest then
+            record.history[day] = nil
+        end
+    end
+end
+
+-- Net gold change over a window: current gold minus the opening gold of the first
+-- day played inside it. A character not played in the window has not changed.
+local function getRecordChange(record, days)
+    if type(record.history) ~= "table" then
+        return 0
+    end
+
+    local oldest = windowStartKey(days)
+    local firstDay
+    for day in pairs(record.history) do
+        if day >= oldest and (firstDay == nil or day < firstDay) then
+            firstDay = day
+        end
+    end
+
+    if not firstDay then
+        return 0
+    end
+
+    return (tonumber(record.gold) or 0) - record.history[firstDay]
+end
+
 -- Return a flat list of all tracked characters for sorting and faction summaries.
 local function getPlayerList()
     local db = ensureDB()
@@ -262,6 +317,8 @@ local function getPlayerList()
                         realm = realm,
                         name = name,
                         gold = tonumber(data.gold) or 0,
+                        week = getRecordChange(data, WEEK_DAYS),
+                        month = getRecordChange(data, MONTH_DAYS),
                         faction = data.faction or getCurrentFaction(),
                         firstName = data.firstName or "",
                         lastName = data.lastName or "",
@@ -303,6 +360,7 @@ local function refreshCurrentRecord(resetSession)
     record.gold = currentMoney
     record.sessionNet = currentMoney - record.sessionStart
     record.todayNet = currentMoney - record.todayStart
+    recordHistory(record, dateKey)
 end
 
 -- Public helpers used by the DataBroker display and dropdown menu.
